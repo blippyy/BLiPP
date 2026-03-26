@@ -1,0 +1,273 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>🔗 BLiPP WROOM Dashboard</title>
+
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"/>
+
+<style>
+*{margin:0;padding:0;box-sizing:border-box}
+body{
+font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;
+background:linear-gradient(135deg,#0a0a0a,#1a1a2e,#16213e);
+color:white;
+}
+
+.header{
+position:fixed;top:0;width:100%;
+padding:15px 20px;
+display:flex;justify-content:space-between;align-items:center;
+background:rgba(20,20,30,0.6);
+backdrop-filter:blur(20px);
+}
+
+.title{
+font-weight:800;
+background:linear-gradient(45deg,#00d4ff,#00ff88);
+-webkit-background-clip:text;
+-webkit-text-fill-color:transparent;
+}
+
+.mode button{
+margin:0 4px;
+padding:6px 12px;
+border:none;border-radius:20px;
+background:#333;color:white;
+cursor:pointer;
+}
+.mode .active{background:#00ff88;color:black}
+
+.status{display:flex;align-items:center;gap:8px;}
+.dot{width:10px;height:10px;border-radius:50%;background:red;}
+.dot.connected{background:#00ff88;}
+
+.dashboard{padding:90px 15px}
+
+.statusBox{
+display:grid;
+grid-template-columns:repeat(auto-fit,minmax(150px,1fr));
+gap:10px;
+}
+.card{
+background:rgba(255,255,255,0.08);
+padding:12px;border-radius:10px;text-align:center;
+}
+
+.controls{
+display:grid;
+grid-template-columns:repeat(auto-fit,minmax(120px,1fr));
+gap:10px;margin-top:15px;
+}
+button{
+padding:10px;border:none;border-radius:10px;
+cursor:pointer;font-weight:bold;
+}
+button:disabled{opacity:0.4;cursor:not-allowed;}
+
+.btn{background:#00ff88;color:black;}
+.btnDanger{background:#ff4444;}
+.btnBlue{background:#00d4ff;}
+
+#map{height:50vh;margin-top:15px;border-radius:10px;}
+</style>
+</head>
+
+<body>
+
+<div class="header">
+  <div class="title">🔗 BLiPP</div>
+
+  <div class="mode">
+    <button id="wifiBtn" class="active">WiFi</button>
+    <button id="bleBtn">Bluetooth</button>
+  </div>
+
+  <div class="status">
+    <div id="dot" class="dot"></div>
+    <span id="conn">DISCONNECTED</span>
+  </div>
+</div>
+
+<div class="dashboard">
+
+<div class="statusBox">
+  <div class="card">🔋 Battery <br><b id="battery">--</b></div>
+  <div class="card">🚨 Alert <br><b id="alert">--</b></div>
+  <div class="card">⚡ Power <br><b id="power">--</b></div>
+  <div class="card">💡 LED <br><b id="led">--</b></div>
+  <div class="card">🛰️ GPS <br><b id="gpsStatus">--</b></div>
+  <div class="card">📡 Sat <br><b id="sat">--</b></div>
+</div>
+
+<div class="controls">
+  <button class="btn" id="btnBEEP" onclick="sendCmd('BEEP')">BEEP</button>
+  <button class="btnBlue" onclick="sendCmd('STATUS')">STATUS</button>
+  <button class="btn" id="btnALERT" onclick="sendCmd('TOGGLE_ALERT')">ALERT</button>
+  <button class="btn" id="btnLED" onclick="sendCmd('TOGGLE_LED')">LED</button>
+  <button class="btnDanger" onclick="sendCmd('POWER_OFF')">OFF</button>
+  <button class="btn" onclick="sendCmd('POWER_ON')">ON</button>
+</div>
+
+<div id="map"></div>
+
+</div>
+
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+
+<script>
+// MAP
+let map=L.map('map').setView([14.5995,120.9842],15);
+L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png').addTo(map);
+let marker=L.marker([14.5995,120.9842]).addTo(map);
+
+// STATE
+let ws=null,btDevice=null,btChar=null,mode="wifi";
+let lastLat=14.5995,lastLng=120.9842;
+let devicePowered=true;
+
+// MODE
+wifiBtn.onclick=()=>setMode("wifi");
+bleBtn.onclick=()=>setMode("ble");
+
+function setMode(m){
+mode=m;
+wifiBtn.classList.toggle("active",m==="wifi");
+bleBtn.classList.toggle("active",m==="ble");
+disconnect();
+connect();
+}
+
+// DISCONNECT
+function disconnect(){
+if(ws){ws.close();ws=null;}
+if(btDevice?.gatt?.connected)btDevice.gatt.disconnect();
+updateStatus(false);
+}
+
+// CONNECT
+function connect(){
+if(mode==="wifi")connectWiFi();
+else connectBLE();
+}
+
+// WIFI
+function connectWiFi(){
+ws=new WebSocket("ws://192.168.4.1:81");
+
+ws.onopen=()=>updateStatus(true);
+
+ws.onclose=()=>{
+updateStatus(false);
+setTimeout(connectWiFi,3000);
+};
+
+ws.onmessage=(msg)=>handleData(msg.data);
+}
+
+// BLE
+async function connectBLE(){
+try{
+btDevice=await navigator.bluetooth.requestDevice({
+filters:[{services:['0000ffe0-0000-1000-8000-00805f9b34fb']}]
+});
+const server=await btDevice.gatt.connect();
+const service=await server.getPrimaryService('0000ffe0-0000-1000-8000-00805f9b34fb');
+btChar=await service.getCharacteristic('0000ffe1-0000-1000-8000-00805f9b34fb');
+
+await btChar.startNotifications();
+btChar.addEventListener('characteristicvaluechanged',e=>{
+let data=new TextDecoder().decode(e.target.value);
+handleData(data);
+});
+
+updateStatus(true);
+}catch(e){console.log("BLE ERROR",e);}
+}
+
+// SEND
+function sendCmd(cmd){
+if(!devicePowered && cmd!=="POWER_ON") return;
+
+if(mode==="wifi"&&ws?.readyState===1)ws.send(cmd);
+if(mode==="ble"&&btChar)btChar.writeValue(new TextEncoder().encode(cmd));
+}
+
+// GPS SMOOTH
+function smoothMove(lat,lng){
+let steps=6;
+let dLat=(lat-lastLat)/steps;
+let dLng=(lng-lastLng)/steps;
+
+let i=0;
+let interval=setInterval(()=>{
+lastLat+=dLat;
+lastLng+=dLng;
+marker.setLatLng([lastLat,lastLng]);
+map.setView([lastLat,lastLng]);
+i++;
+if(i>=steps)clearInterval(interval);
+},60);
+}
+
+// POWER UI
+function updatePower(state){
+devicePowered=state;
+power.innerText=state?"ON":"OFF";
+
+btnBEEP.disabled=!state;
+btnALERT.disabled=!state;
+btnLED.disabled=!state;
+}
+
+// HANDLE DATA
+function handleData(raw){
+let data;
+try{data=JSON.parse(raw);}catch{return;}
+
+if(data.type==="gps"){
+smoothMove(data.lat,data.lng);
+
+sat.innerText=data.sat??"--";
+
+if(data.status==="NO_FIX"){
+gpsStatus.innerText="Searching";
+gpsStatus.style.color="orange";
+}
+else if(data.status==="WEAK"){
+gpsStatus.innerText="Weak";
+gpsStatus.style.color="yellow";
+}
+else{
+gpsStatus.innerText="Locked";
+gpsStatus.style.color="#00ff88";
+}
+}
+
+if(data.type==="status"){
+battery.innerText=data.battery;
+alert.innerText=data.alert;
+led.innerText=data.led;
+updatePower(data.powered);
+}
+}
+
+// STATUS UI
+function updateStatus(state){
+conn.innerText=state?"CONNECTED":"DISCONNECTED";
+conn.style.color=state?"#00ff88":"red";
+dot.classList.toggle("connected",state);
+}
+
+// AUTO STATUS
+setInterval(()=>{
+sendCmd("STATUS");
+},4000);
+
+// START
+connect();
+</script>
+
+</body>
+</html>
